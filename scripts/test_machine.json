@@ -19,7 +19,7 @@
       "path_on_host": "storage.ext4",
       "is_root_device": false,
       "is_read_only": false,
-      "io_engine": "Sync"
+      "io_engine": "Crucible"
     }
   ],
   "machine-config": {

@@ -50,6 +50,9 @@ pub enum FileEngineType {
     /// Use a Sync engine, based on blocking system calls.
     #[default]
     Sync,
+
+    // Use a Crucible, remote network block storage backend.
+    Crucible,
 }
 
 /// Helper object for setting up all `Block` fields derived from its backing file.
@@ -272,6 +275,10 @@ macro_rules! unwrap_async_file_engine_or_return {
     ($file_engine: expr) => {
         match $file_engine {
             FileEngine::Async(engine) => engine,
+            FileEngine::Crucible(_) => {
+                error!("The block device doesn't use an async IO engine");
+                return;
+            },
             FileEngine::Sync(_) => {
                 error!("The block device doesn't use an async IO engine");
                 return;
@@ -560,6 +567,7 @@ impl VirtioBlock {
         match self.disk.file_engine {
             FileEngine::Sync(_) => FileEngineType::Sync,
             FileEngine::Async(_) => FileEngineType::Async,
+            FileEngine::Crucible(_) => FileEngineType::Crucible,
         }
     }
 
