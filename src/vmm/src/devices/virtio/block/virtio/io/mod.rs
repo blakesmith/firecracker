@@ -7,6 +7,7 @@ pub mod sync_io;
 
 use std::fmt::Debug;
 use std::fs::File;
+use std::sync::Arc;
 
 pub use self::async_io::{AsyncFileEngine, AsyncIoError};
 pub use self::sync_io::{SyncFileEngine, SyncIoError};
@@ -35,7 +36,7 @@ pub enum BlockIoError {
     /// Async error: {0}
     Async(AsyncIoError),
     /// Crucible error: {0}
-    Crucible(CrucibleError),
+    Crucible(anyhow::Error),
 }
 
 impl BlockIoError {
@@ -69,7 +70,15 @@ impl FileEngine {
                 AsyncFileEngine::from_file(file).map_err(BlockIoError::Async)?,
             )),
             FileEngineType::Sync => Ok(FileEngine::Sync(SyncFileEngine::from_file(file))),
-            FileEngineType::Crucible => Ok(FileEngine::Crucible(CrucibleEngine {})),
+            FileEngineType::Crucible => {
+                // Firecracker doesn't use async rust or tokio, but crucible library operations
+                // depend on an async runtime. We might want to push this up the stack at some
+                // point.
+                let rt = Arc::new(tokio::runtime::Runtime::new().expect("Could not construct a tokio runtime"));
+                Ok(FileEngine::Crucible(
+                    CrucibleEngine::with_in_memory_volume(rt, 512, 100 * 1024 * 1024).map_err(BlockIoError::Crucible)?,
+                ))
+            },
         }
     }
 

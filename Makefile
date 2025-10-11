@@ -7,7 +7,7 @@ all: boot_test_machine
 
 
 storage.ext4:
-	dd if=/dev/zero of=$(STORAGE_DISK) bs=1M count=500
+	dd if=/dev/zero of=$(STORAGE_DISK) bs=1M count=100
 	mkfs.ext4 $(STORAGE_DISK)
 
 test_machine.log:
