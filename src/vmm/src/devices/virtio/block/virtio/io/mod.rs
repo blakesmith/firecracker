@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub use self::async_io::{AsyncFileEngine, AsyncIoError};
 pub use self::sync_io::{SyncFileEngine, SyncIoError};
-pub use self::crucible::{CrucibleEngine, CrucibleError};
+pub use self::crucible::CrucibleEngine;
 
 use crate::devices::virtio::block::virtio::PendingRequest;
 use crate::devices::virtio::block::virtio::device::FileEngineType;
