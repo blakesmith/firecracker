@@ -71,12 +71,22 @@ impl FileEngine {
             )),
             FileEngineType::Sync => Ok(FileEngine::Sync(SyncFileEngine::from_file(file))),
             FileEngineType::Crucible => {
+                // TODO: Hardcode crucible options for now, need to pull them up to firecracker start options
+                let options = crucible_client_types::CrucibleOpts {
+                    target: vec![
+                        "127.0.0.1:3810".parse().unwrap(),
+                        "127.0.0.1:3820".parse().unwrap(),
+                        "127.0.0.1:3830".parse().unwrap(),
+                    ],
+                    ..Default::default()
+                };
                 // Firecracker doesn't use async rust or tokio, but crucible library operations
                 // depend on an async runtime. We might want to push this up the stack at some
                 // point.
                 let rt = Arc::new(tokio::runtime::Runtime::new().expect("Could not construct a tokio runtime"));
                 Ok(FileEngine::Crucible(
-                    CrucibleEngine::with_in_memory_volume(rt, 512, 100 * 1024 * 1024).map_err(BlockIoError::Crucible)?,
+                    CrucibleEngine::with_network_volume(rt, options).map_err(BlockIoError::Crucible)?,
+                    //CrucibleEngine::with_in_memory_volume(rt, 512, 100 * 1024 * 1024).map_err(BlockIoError::Crucible)?,
                 ))
             },
         }
