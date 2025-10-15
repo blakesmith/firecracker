@@ -9,12 +9,15 @@ use std::cmp;
 use std::convert::From;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom};
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::os::linux::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use block_io::FileEngine;
+use crucible::volume::Volume;
+use crucible_client_types::RegionExtentInfo;
 use serde::{Deserialize, Serialize};
 use vm_memory::ByteValued;
 use vmm_sys_util::eventfd::EventFd;
@@ -25,6 +28,7 @@ use super::{BLOCK_QUEUE_SIZES, SECTOR_SHIFT, SECTOR_SIZE, VirtioBlockError, io a
 use crate::devices::virtio::ActivateError;
 use crate::devices::virtio::block::CacheType;
 use crate::devices::virtio::block::virtio::metrics::{BlockDeviceMetrics, BlockMetricsPerDevice};
+use crate::devices::virtio::block::virtio::io::{BlockIoError, CrucibleEngine};
 use crate::devices::virtio::device::{ActiveState, DeviceState, VirtioDevice};
 use crate::devices::virtio::generated::virtio_blk::{
     VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO, VIRTIO_BLK_ID_BYTES,
@@ -39,6 +43,7 @@ use crate::logger::{IncMetric, error, warn};
 use crate::rate_limiter::{BucketUpdate, RateLimiter};
 use crate::utils::u64_to_usize;
 use crate::vmm_config::RateLimiterConfig;
+use crate::vmm_config::crucible::CrucibleConfig;
 use crate::vmm_config::drive::BlockDeviceConfig;
 use crate::vstate::memory::GuestMemoryMmap;
 
@@ -74,6 +79,17 @@ impl DiskProperties {
             .map_err(|x| VirtioBlockError::BackingFile(x, disk_image_path.to_string()))
     }
 
+    fn volume_size(rt: &tokio::runtime::Runtime, targets: &[SocketAddr]) -> Result<(RegionExtentInfo, u64), VirtioBlockError> {
+        let region_extent_info = rt.block_on(async {
+            CrucibleEngine::lookup_extent_info(&targets).await.map_err(|err| {
+                error!("Error looking up crucible region extent into: {:?}", err);
+                VirtioBlockError::Config
+            })
+        })?;
+        let disk_size = region_extent_info.block_size * region_extent_info.blocks_per_extent * region_extent_info.extent_count as u64;
+        Ok((region_extent_info, disk_size))
+    }
+
     // Helper function that gets the size of the file
     fn file_size(disk_image_path: &str, disk_image: &mut File) -> Result<u64, VirtioBlockError> {
         let disk_size = disk_image
@@ -97,16 +113,50 @@ impl DiskProperties {
     pub fn new(
         disk_image_path: String,
         is_disk_read_only: bool,
+        crucible: Option<CrucibleConfig>,
         file_engine_type: FileEngineType,
     ) -> Result<Self, VirtioBlockError> {
-        let mut disk_image = Self::open_file(&disk_image_path, is_disk_read_only)?;
-        let disk_size = Self::file_size(&disk_image_path, &mut disk_image)?;
-        let image_id = Self::build_disk_image_id(&disk_image);
+        let (engine, disk_size, image_id) = match file_engine_type {
+            FileEngineType::Sync | FileEngineType::Async => {
+                let mut disk_image = Self::open_file(&disk_image_path, is_disk_read_only)?;
+                let disk_size = Self::file_size(&disk_image_path, &mut disk_image)?;
+                let image_id = Self::build_disk_image_id(&disk_image);
+                let engine = FileEngine::from_file(disk_image, file_engine_type).map_err(VirtioBlockError::FileEngine)?;
+                (engine, disk_size, image_id)
+            },
+            FileEngineType::Crucible => {
+                let crucible_config = crucible.expect("Crucible block device configuration must always be present in the 'crucible' field when file_engine_type is 'Crucible'");
+                // Firecracker doesn't use async rust or tokio, but crucible library operations
+                // depend on an async runtime. We might want to push this up the stack at some
+                // point.
+                let rt = Arc::new(tokio::runtime::Runtime::new().expect("Could not construct a tokio runtime"));
+                let mut disk_image = Self::open_file(&disk_image_path, is_disk_read_only)?;
+                let targets = crucible_config.downstairs_targets
+                    .iter()
+                    .map(|target| target.parse::<SocketAddr>()
+                        .map_err(|err| {
+                            error!("Error parsing crucible target: {}, error: {:?}", target, err);
+                            VirtioBlockError::Config
+                        })
+                    )
+                    .collect::<Result<Vec<SocketAddr>, VirtioBlockError>>()?;
+                let (region_extent_info, disk_size) = Self::volume_size(&rt, &targets)?;
+                let options = crucible_client_types::CrucibleOpts {
+                    target: targets,
+                    ..Default::default()
+                };
+                let crucible_engine = CrucibleEngine::with_network_volume(rt, options, region_extent_info, crucible_config.volume_generation).map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
+
+                // TODO: stop hardcoding a default block id
+                let mut image_id = [0; VIRTIO_BLK_ID_BYTES as usize];
+                let engine = FileEngine::Crucible(crucible_engine);
+                (engine, disk_size, image_id)
+            },
+        };
 
         Ok(Self {
             file_path: disk_image_path,
-            file_engine: FileEngine::from_file(disk_image, file_engine_type)
-                .map_err(VirtioBlockError::FileEngine)?,
+            file_engine: engine,
             nsectors: disk_size >> SECTOR_SHIFT,
             image_id,
         })
@@ -193,8 +243,11 @@ pub struct VirtioBlockConfig {
     /// If set to true, the drive is opened in read-only mode. Otherwise, the
     /// drive is opened as read-write.
     pub is_read_only: bool,
-    /// Path of the backing file on the host
+    /// Path of the backing file on the host. Only set when the io_engine is 'Sync' or 'Async'.
     pub path_on_host: String,
+    /// Crucible configuration for network attached storage.
+    /// Only set when io_engine is 'Crucible'
+    pub crucible: Option<CrucibleConfig>,
     /// Rate Limiter for I/O operations.
     pub rate_limiter: Option<RateLimiterConfig>,
     /// The type of IO engine used by the device.
@@ -216,6 +269,7 @@ impl TryFrom<&BlockDeviceConfig> for VirtioBlockConfig {
 
                 is_read_only: value.is_read_only.unwrap_or(false),
                 path_on_host: value.path_on_host.as_ref().unwrap().clone(),
+                crucible: value.crucible.clone(),
                 rate_limiter: value.rate_limiter,
                 file_engine_type: value.file_engine_type.unwrap_or_default(),
             })
@@ -235,6 +289,7 @@ impl From<VirtioBlockConfig> for BlockDeviceConfig {
 
             is_read_only: Some(value.is_read_only),
             path_on_host: Some(value.path_on_host),
+            crucible: value.crucible,
             rate_limiter: value.rate_limiter,
             file_engine_type: Some(value.file_engine_type),
 
@@ -295,6 +350,7 @@ impl VirtioBlock {
         let disk_properties = DiskProperties::new(
             config.path_on_host,
             config.is_read_only,
+            config.crucible,
             config.file_engine_type,
         )?;
 
@@ -351,6 +407,8 @@ impl VirtioBlock {
         let rl: RateLimiterConfig = (&self.rate_limiter).into();
         VirtioBlockConfig {
             drive_id: self.id.clone(),
+            // TODO: Fix
+            crucible: None,
             path_on_host: self.disk.file_path.clone(),
             is_root_device: self.root_device,
             partuuid: self.partuuid.clone(),

@@ -97,6 +97,7 @@ impl Persist<'_> for VirtioBlock {
         let disk_properties = DiskProperties::new(
             state.disk_path.clone(),
             is_read_only,
+            None, // TODO: pass along correct crucible arguments
             state.file_engine_type.into(),
         )?;
 

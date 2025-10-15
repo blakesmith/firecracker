@@ -19,7 +19,15 @@
       "path_on_host": "storage.ext4",
       "is_root_device": false,
       "is_read_only": false,
-      "io_engine": "Crucible"
+      "io_engine": "Crucible",
+      "crucible": {
+        "downstairs_targets": [
+          "127.0.0.1:3810",
+          "127.0.0.1:3820",
+          "127.0.0.1:3830"
+        ],
+        "volume_generation": 8
+      }
     }
   ],
   "machine-config": {

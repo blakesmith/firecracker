@@ -52,27 +52,25 @@ impl CrucibleEngine {
         Ok(Volume::from(builder))
     }
 
-    pub fn with_network_volume(rt: Arc<Runtime>, options: CrucibleOpts, extent_info: RegionExtentInfo) -> Result<Self, anyhow::Error> {
+    pub fn with_network_volume(rt: Arc<Runtime>, options: CrucibleOpts, extent_info: RegionExtentInfo, volume_generation: u64) -> Result<Self, anyhow::Error> {
         let block_size = extent_info.block_size;
         let volume = rt.block_on(async {
-            Self::network_attached_downstairs_volume(options, extent_info).await
+            Self::network_attached_downstairs_volume(options, extent_info, volume_generation).await
         })?;
         let mut buf = crucible::Buffer::new(1, block_size as usize);
         Ok(Self { volume, rt, block_size, buf })
     }
 
-    async fn network_attached_downstairs_volume(options: CrucibleOpts, extent_info: RegionExtentInfo) -> Result<Volume, anyhow::Error> {
+    async fn network_attached_downstairs_volume(options: CrucibleOpts, extent_info: RegionExtentInfo, volume_generation: u64) -> Result<Volume, anyhow::Error> {
         let volume_logger = crucible_common::build_logger_with_level(slog::Level::Info);
-        // TODO: Need to increment generation numbers everytime a volume is moved
-        let volume_gen = 7;
         let mut builder = VolumeBuilder::new(extent_info.block_size, volume_logger);
-        builder.add_subvolume_create_guest(options.clone(), extent_info, volume_gen, None).await?;
+        builder.add_subvolume_create_guest(options.clone(), extent_info, volume_generation, None).await?;
         let volume = Volume::from(builder);
         info!("Successfully added volume from downstairs targets: {:?}", options.target);
 
         // Before we use the volume, we must activate it, and ensure it's active
         info!("Activating crucible volume");
-        volume.activate_with_gen(volume_gen).await?;
+        volume.activate_with_gen(volume_generation).await?;
         info!("Waiting to query the work queue before sending I/O");
         volume.query_work_queue().await?;
 
@@ -102,7 +100,7 @@ impl CrucibleEngine {
     /// Before we build a volume (and its sub-volumes), we must already know the volume's
     /// block_size, blocks_per_extent, and extent_size. We can look this up with a separate
     /// call to the downstairs server before we build the volume.
-    async fn lookup_extent_info(targets: &[SocketAddr]) -> Result<RegionExtentInfo, anyhow::Error> {
+    pub(crate) async fn lookup_extent_info(targets: &[SocketAddr]) -> Result<RegionExtentInfo, anyhow::Error> {
         for target in targets {
             let port = target.port() + crucible_common::REPAIR_PORT_OFFSET;
             let addr = SocketAddr::new(target.ip(), port);
