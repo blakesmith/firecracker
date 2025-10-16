@@ -166,7 +166,7 @@ impl DiskProperties {
         )
         .map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
 
-        // TODO: stop hardcoding a default block id
+        // TODO: stop hardcoding a default image id
         let mut image_id = [0; VIRTIO_BLK_ID_BYTES as usize];
         let engine = FileEngine::Crucible(crucible_engine);
         Ok(Self {
@@ -177,7 +177,7 @@ impl DiskProperties {
         })
     }
 
-    /// Create a new file for the block device using a FileEngine
+    /// Create a new disk from the given VirtoioBlockConfig.
     pub fn from_config(config: &VirtioBlockConfig) -> Result<Self, VirtioBlockError> {
         match config.file_engine_type {
             FileEngineType::Sync | FileEngineType::Async => Self::from_file(config.path_on_host.clone(), config.is_read_only, config.file_engine_type),
@@ -366,9 +366,9 @@ macro_rules! unwrap_async_file_engine_or_return {
 }
 
 impl VirtioBlock {
-    /// Create a new virtio block device that operates on the given file.
-    ///
-    /// The given file must be seekable and sizable.
+    /// Create a new virtio block device from the given block configuration. The
+    /// block device could be an underlying file system file, or a remote network
+    /// attached block volume.
     pub fn new(config: VirtioBlockConfig) -> Result<VirtioBlock, VirtioBlockError> {
         let disk_properties = DiskProperties::from_config(&config)?;
         let rate_limiter = config
