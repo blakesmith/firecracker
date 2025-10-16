@@ -27,8 +27,8 @@ use super::request::*;
 use super::{BLOCK_QUEUE_SIZES, SECTOR_SHIFT, SECTOR_SIZE, VirtioBlockError, io as block_io};
 use crate::devices::virtio::ActivateError;
 use crate::devices::virtio::block::CacheType;
-use crate::devices::virtio::block::virtio::metrics::{BlockDeviceMetrics, BlockMetricsPerDevice};
 use crate::devices::virtio::block::virtio::io::{BlockIoError, CrucibleEngine};
+use crate::devices::virtio::block::virtio::metrics::{BlockDeviceMetrics, BlockMetricsPerDevice};
 use crate::devices::virtio::device::{ActiveState, DeviceState, VirtioDevice};
 use crate::devices::virtio::generated::virtio_blk::{
     VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO, VIRTIO_BLK_ID_BYTES,
@@ -79,14 +79,21 @@ impl DiskProperties {
             .map_err(|x| VirtioBlockError::BackingFile(x, disk_image_path.to_string()))
     }
 
-    fn volume_size(rt: &tokio::runtime::Runtime, targets: &[SocketAddr]) -> Result<(RegionExtentInfo, u64), VirtioBlockError> {
+    fn volume_size(
+        rt: &tokio::runtime::Runtime,
+        targets: &[SocketAddr],
+    ) -> Result<(RegionExtentInfo, u64), VirtioBlockError> {
         let region_extent_info = rt.block_on(async {
-            CrucibleEngine::lookup_extent_info(&targets).await.map_err(|err| {
-                error!("Error looking up crucible region extent into: {:?}", err);
-                VirtioBlockError::Config
-            })
+            CrucibleEngine::lookup_extent_info(&targets)
+                .await
+                .map_err(|err| {
+                    error!("Error looking up crucible region extent into: {:?}", err);
+                    VirtioBlockError::Config
+                })
         })?;
-        let disk_size = region_extent_info.block_size * region_extent_info.blocks_per_extent * region_extent_info.extent_count as u64;
+        let disk_size = region_extent_info.block_size
+            * region_extent_info.blocks_per_extent
+            * region_extent_info.extent_count as u64;
         Ok((region_extent_info, disk_size))
     }
 
@@ -121,37 +128,50 @@ impl DiskProperties {
                 let mut disk_image = Self::open_file(&disk_image_path, is_disk_read_only)?;
                 let disk_size = Self::file_size(&disk_image_path, &mut disk_image)?;
                 let image_id = Self::build_disk_image_id(&disk_image);
-                let engine = FileEngine::from_file(disk_image, file_engine_type).map_err(VirtioBlockError::FileEngine)?;
+                let engine = FileEngine::from_file(disk_image, file_engine_type)
+                    .map_err(VirtioBlockError::FileEngine)?;
                 (engine, disk_size, image_id)
-            },
+            }
             FileEngineType::Crucible => {
                 let crucible_config = crucible.expect("Crucible block device configuration must always be present in the 'crucible' field when file_engine_type is 'Crucible'");
                 // Firecracker doesn't use async rust or tokio, but crucible library operations
                 // depend on an async runtime. We might want to push this up the stack at some
                 // point.
-                let rt = Arc::new(tokio::runtime::Runtime::new().expect("Could not construct a tokio runtime"));
+                let rt = Arc::new(
+                    tokio::runtime::Runtime::new().expect("Could not construct a tokio runtime"),
+                );
                 let mut disk_image = Self::open_file(&disk_image_path, is_disk_read_only)?;
-                let targets = crucible_config.downstairs_targets
+                let targets = crucible_config
+                    .downstairs_targets
                     .iter()
-                    .map(|target| target.parse::<SocketAddr>()
-                        .map_err(|err| {
-                            error!("Error parsing crucible target: {}, error: {:?}", target, err);
+                    .map(|target| {
+                        target.parse::<SocketAddr>().map_err(|err| {
+                            error!(
+                                "Error parsing crucible target: {}, error: {:?}",
+                                target, err
+                            );
                             VirtioBlockError::Config
                         })
-                    )
+                    })
                     .collect::<Result<Vec<SocketAddr>, VirtioBlockError>>()?;
                 let (region_extent_info, disk_size) = Self::volume_size(&rt, &targets)?;
                 let options = crucible_client_types::CrucibleOpts {
                     target: targets,
                     ..Default::default()
                 };
-                let crucible_engine = CrucibleEngine::with_network_volume(rt, options, region_extent_info, crucible_config.volume_generation).map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
+                let crucible_engine = CrucibleEngine::with_network_volume(
+                    rt,
+                    options,
+                    region_extent_info,
+                    crucible_config.volume_generation,
+                )
+                .map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
 
                 // TODO: stop hardcoding a default block id
                 let mut image_id = [0; VIRTIO_BLK_ID_BYTES as usize];
                 let engine = FileEngine::Crucible(crucible_engine);
                 (engine, disk_size, image_id)
-            },
+            }
         };
 
         Ok(Self {
@@ -333,7 +353,7 @@ macro_rules! unwrap_async_file_engine_or_return {
             FileEngine::Crucible(_) => {
                 error!("The block device doesn't use an async IO engine");
                 return;
-            },
+            }
             FileEngine::Sync(_) => {
                 error!("The block device doesn't use an async IO engine");
                 return;
