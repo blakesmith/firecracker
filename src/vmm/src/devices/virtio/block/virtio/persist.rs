@@ -94,10 +94,9 @@ impl Persist<'_> for VirtioBlock {
         let rate_limiter = RateLimiter::restore((), &state.rate_limiter_state)
             .map_err(VirtioBlockError::RateLimiter)?;
 
-        let disk_properties = DiskProperties::new(
+        let disk_properties = DiskProperties::from_file(
             state.disk_path.clone(),
             is_read_only,
-            None, // TODO: pass along correct crucible arguments
             state.file_engine_type.into(),
         )?;
 

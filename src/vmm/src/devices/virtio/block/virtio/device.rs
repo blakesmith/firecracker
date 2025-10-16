@@ -116,70 +116,73 @@ impl DiskProperties {
         Ok(disk_size)
     }
 
-    /// Create a new file for the block device using a FileEngine
-    pub fn new(
+    pub fn from_file(
         disk_image_path: String,
         is_disk_read_only: bool,
-        crucible: Option<CrucibleConfig>,
         file_engine_type: FileEngineType,
     ) -> Result<Self, VirtioBlockError> {
-        let (engine, disk_size, image_id) = match file_engine_type {
-            FileEngineType::Sync | FileEngineType::Async => {
-                let mut disk_image = Self::open_file(&disk_image_path, is_disk_read_only)?;
-                let disk_size = Self::file_size(&disk_image_path, &mut disk_image)?;
-                let image_id = Self::build_disk_image_id(&disk_image);
-                let engine = FileEngine::from_file(disk_image, file_engine_type)
-                    .map_err(VirtioBlockError::FileEngine)?;
-                (engine, disk_size, image_id)
-            }
-            FileEngineType::Crucible => {
-                let crucible_config = crucible.expect("Crucible block device configuration must always be present in the 'crucible' field when file_engine_type is 'Crucible'");
-                // Firecracker doesn't use async rust or tokio, but crucible library operations
-                // depend on an async runtime. We might want to push this up the stack at some
-                // point.
-                let rt = Arc::new(
-                    tokio::runtime::Runtime::new().expect("Could not construct a tokio runtime"),
-                );
-                let mut disk_image = Self::open_file(&disk_image_path, is_disk_read_only)?;
-                let targets = crucible_config
-                    .downstairs_targets
-                    .iter()
-                    .map(|target| {
-                        target.parse::<SocketAddr>().map_err(|err| {
-                            error!(
-                                "Error parsing crucible target: {}, error: {:?}",
-                                target, err
-                            );
-                            VirtioBlockError::Config
-                        })
-                    })
-                    .collect::<Result<Vec<SocketAddr>, VirtioBlockError>>()?;
-                let (region_extent_info, disk_size) = Self::volume_size(&rt, &targets)?;
-                let options = crucible_client_types::CrucibleOpts {
-                    target: targets,
-                    ..Default::default()
-                };
-                let crucible_engine = CrucibleEngine::with_network_volume(
-                    rt,
-                    options,
-                    region_extent_info,
-                    crucible_config.volume_generation,
-                )
-                .map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
-
-                // TODO: stop hardcoding a default block id
-                let mut image_id = [0; VIRTIO_BLK_ID_BYTES as usize];
-                let engine = FileEngine::Crucible(crucible_engine);
-                (engine, disk_size, image_id)
-            }
-        };
-
+        let mut disk_image = Self::open_file(&disk_image_path, is_disk_read_only)?;
+        let disk_size = Self::file_size(&disk_image_path, &mut disk_image)?;
+        let image_id = Self::build_disk_image_id(&disk_image);
+        let engine = FileEngine::from_file(disk_image, file_engine_type)
+            .map_err(VirtioBlockError::FileEngine)?;
         Ok(Self {
             file_path: disk_image_path,
             file_engine: engine,
             nsectors: disk_size >> SECTOR_SHIFT,
             image_id,
         })
+    }
+
+    pub fn from_crucible(crucible_config: &CrucibleConfig) -> Result<Self, VirtioBlockError> {
+        // Firecracker doesn't use async rust or tokio, but crucible library operations
+        // depend on an async runtime. We might want to push this up the stack at some
+        // point.
+        let rt =
+            Arc::new(tokio::runtime::Runtime::new().expect("Could not construct a tokio runtime"));
+        let targets = crucible_config
+            .downstairs_targets
+            .iter()
+            .map(|target| {
+                target.parse::<SocketAddr>().map_err(|err| {
+                    error!(
+                        "Error parsing crucible target: {}, error: {:?}",
+                        target, err
+                    );
+                    VirtioBlockError::Config
+                })
+            })
+            .collect::<Result<Vec<SocketAddr>, VirtioBlockError>>()?;
+        let (region_extent_info, disk_size) = Self::volume_size(&rt, &targets)?;
+        let options = crucible_client_types::CrucibleOpts {
+            target: targets,
+            ..Default::default()
+        };
+        let crucible_engine = CrucibleEngine::with_network_volume(
+            rt,
+            options,
+            region_extent_info,
+            crucible_config.volume_generation,
+        )
+        .map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
+
+        // TODO: stop hardcoding a default block id
+        let mut image_id = [0; VIRTIO_BLK_ID_BYTES as usize];
+        let engine = FileEngine::Crucible(crucible_engine);
+        Ok(Self {
+            file_path: "n/a".to_string(), // TODO: Shouldn't require file_path
+            file_engine: engine,
+            nsectors: disk_size >> SECTOR_SHIFT,
+            image_id,
+        })
+    }
+
+    /// Create a new file for the block device using a FileEngine
+    pub fn from_config(config: &VirtioBlockConfig) -> Result<Self, VirtioBlockError> {
+        match config.file_engine_type {
+            FileEngineType::Sync | FileEngineType::Async => Self::from_file(config.path_on_host.clone(), config.is_read_only, config.file_engine_type),
+            FileEngineType::Crucible => Self::from_crucible(&config.crucible.as_ref().expect("Crucible block device configuration must always be present in the 'crucible' field when file_engine_type is 'Crucible'")),
+        }
     }
 
     /// Update the path to the file backing the block device
@@ -367,13 +370,7 @@ impl VirtioBlock {
     ///
     /// The given file must be seekable and sizable.
     pub fn new(config: VirtioBlockConfig) -> Result<VirtioBlock, VirtioBlockError> {
-        let disk_properties = DiskProperties::new(
-            config.path_on_host,
-            config.is_read_only,
-            config.crucible,
-            config.file_engine_type,
-        )?;
-
+        let disk_properties = DiskProperties::from_config(&config)?;
         let rate_limiter = config
             .rate_limiter
             .map(RateLimiterConfig::try_into)
