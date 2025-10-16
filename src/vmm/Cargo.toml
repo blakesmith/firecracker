@@ -66,8 +66,8 @@ crucible = { git = "https://github.com/oxidecomputer/crucible", rev = "d59761776
 crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "d5976177698dcebe9832a9981b06a30a2a608f8f" }
 crucible-common = { git = "https://github.com/oxidecomputer/crucible", rev = "d5976177698dcebe9832a9981b06a30a2a608f8f" }
 repair-client = { git = "https://github.com/oxidecomputer/crucible", rev = "d5976177698dcebe9832a9981b06a30a2a608f8f" }
-slog = "2.7"
-tokio = { version = "1", features = ["rt" ] }
+slog = "2.7.0"
+tokio = { version = "1.47.1", features = ["rt" ] }
 
 # End crucible
 
