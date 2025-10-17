@@ -9,12 +9,15 @@ use std::cmp;
 use std::convert::From;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom};
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::os::linux::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use block_io::FileEngine;
+use crucible::volume::Volume;
+use crucible_client_types::RegionExtentInfo;
 use serde::{Deserialize, Serialize};
 use vm_memory::ByteValued;
 use vmm_sys_util::eventfd::EventFd;
@@ -24,6 +27,7 @@ use super::request::*;
 use super::{BLOCK_QUEUE_SIZES, SECTOR_SHIFT, SECTOR_SIZE, VirtioBlockError, io as block_io};
 use crate::devices::virtio::ActivateError;
 use crate::devices::virtio::block::CacheType;
+use crate::devices::virtio::block::virtio::io::{BlockIoError, CrucibleEngine};
 use crate::devices::virtio::block::virtio::metrics::{BlockDeviceMetrics, BlockMetricsPerDevice};
 use crate::devices::virtio::device::{ActiveState, DeviceState, VirtioDevice};
 use crate::devices::virtio::generated::virtio_blk::{
@@ -39,6 +43,7 @@ use crate::logger::{IncMetric, error, warn};
 use crate::rate_limiter::{BucketUpdate, RateLimiter};
 use crate::utils::u64_to_usize;
 use crate::vmm_config::RateLimiterConfig;
+use crate::vmm_config::crucible::CrucibleConfig;
 use crate::vmm_config::drive::BlockDeviceConfig;
 use crate::vstate::memory::GuestMemoryMmap;
 
@@ -50,6 +55,9 @@ pub enum FileEngineType {
     /// Use a Sync engine, based on blocking system calls.
     #[default]
     Sync,
+
+    // Use a Crucible, remote network block storage backend.
+    Crucible,
 }
 
 /// Helper object for setting up all `Block` fields derived from its backing file.
@@ -71,6 +79,24 @@ impl DiskProperties {
             .map_err(|x| VirtioBlockError::BackingFile(x, disk_image_path.to_string()))
     }
 
+    fn volume_size(
+        rt: &tokio::runtime::Runtime,
+        targets: &[SocketAddr],
+    ) -> Result<(RegionExtentInfo, u64), VirtioBlockError> {
+        let region_extent_info = rt.block_on(async {
+            CrucibleEngine::lookup_extent_info(&targets)
+                .await
+                .map_err(|err| {
+                    error!("Error looking up crucible region extent into: {:?}", err);
+                    VirtioBlockError::Config
+                })
+        })?;
+        let disk_size = region_extent_info.block_size
+            * region_extent_info.blocks_per_extent
+            * region_extent_info.extent_count as u64;
+        Ok((region_extent_info, disk_size))
+    }
+
     // Helper function that gets the size of the file
     fn file_size(disk_image_path: &str, disk_image: &mut File) -> Result<u64, VirtioBlockError> {
         let disk_size = disk_image
@@ -90,8 +116,7 @@ impl DiskProperties {
         Ok(disk_size)
     }
 
-    /// Create a new file for the block device using a FileEngine
-    pub fn new(
+    pub fn from_file(
         disk_image_path: String,
         is_disk_read_only: bool,
         file_engine_type: FileEngineType,
@@ -99,14 +124,81 @@ impl DiskProperties {
         let mut disk_image = Self::open_file(&disk_image_path, is_disk_read_only)?;
         let disk_size = Self::file_size(&disk_image_path, &mut disk_image)?;
         let image_id = Self::build_disk_image_id(&disk_image);
-
+        let engine = FileEngine::from_file(disk_image, file_engine_type)
+            .map_err(VirtioBlockError::FileEngine)?;
         Ok(Self {
             file_path: disk_image_path,
-            file_engine: FileEngine::from_file(disk_image, file_engine_type)
-                .map_err(VirtioBlockError::FileEngine)?,
+            file_engine: engine,
             nsectors: disk_size >> SECTOR_SHIFT,
             image_id,
         })
+    }
+
+    pub fn from_crucible(crucible_config: &CrucibleConfig) -> Result<Self, VirtioBlockError> {
+        // Firecracker doesn't use async rust or tokio, but crucible library operations
+        // depend on an async runtime. We might want to push this up the stack at some
+        // point.
+        let rt =
+            Arc::new(tokio::runtime::Runtime::new().expect("Could not construct a tokio runtime"));
+        let (disk_size, crucible_engine) = match crucible_config {
+            CrucibleConfig::Network {
+                downstairs_targets,
+                volume_generation,
+            } => {
+                let targets = downstairs_targets
+                    .iter()
+                    .map(|target| {
+                        target.parse::<SocketAddr>().map_err(|err| {
+                            error!(
+                                "Error parsing crucible target: {}, error: {:?}",
+                                target, err
+                            );
+                            VirtioBlockError::Config
+                        })
+                    })
+                    .collect::<Result<Vec<SocketAddr>, VirtioBlockError>>()?;
+                let (region_extent_info, disk_size) = Self::volume_size(&rt, &targets)?;
+                let options = crucible_client_types::CrucibleOpts {
+                    target: targets,
+                    ..Default::default()
+                };
+                let crucible_engine = CrucibleEngine::with_network_volume(
+                    rt,
+                    options,
+                    region_extent_info,
+                    *volume_generation,
+                )
+                .map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
+                (disk_size, crucible_engine)
+            }
+            CrucibleConfig::InMemory {
+                block_size,
+                disk_size,
+            } => {
+                let crucible_engine =
+                    CrucibleEngine::with_in_memory_volume(rt, *block_size, *disk_size)
+                        .map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
+                (*disk_size as u64, crucible_engine)
+            }
+        };
+
+        // TODO: stop hardcoding a default image id
+        let mut image_id = [0; VIRTIO_BLK_ID_BYTES as usize];
+        let engine = FileEngine::Crucible(crucible_engine);
+        Ok(Self {
+            file_path: "n/a".to_string(), // TODO: Shouldn't require file_path
+            file_engine: engine,
+            nsectors: disk_size >> SECTOR_SHIFT,
+            image_id,
+        })
+    }
+
+    /// Create a new disk from the given VirtoioBlockConfig.
+    pub fn from_config(config: &VirtioBlockConfig) -> Result<Self, VirtioBlockError> {
+        match config.file_engine_type {
+            FileEngineType::Sync | FileEngineType::Async => Self::from_file(config.path_on_host.clone(), config.is_read_only, config.file_engine_type),
+            FileEngineType::Crucible => Self::from_crucible(&config.crucible.as_ref().expect("Crucible block device configuration must always be present in the 'crucible' field when file_engine_type is 'Crucible'")),
+        }
     }
 
     /// Update the path to the file backing the block device
@@ -190,8 +282,11 @@ pub struct VirtioBlockConfig {
     /// If set to true, the drive is opened in read-only mode. Otherwise, the
     /// drive is opened as read-write.
     pub is_read_only: bool,
-    /// Path of the backing file on the host
+    /// Path of the backing file on the host. Only set when the io_engine is 'Sync' or 'Async'.
     pub path_on_host: String,
+    /// Crucible configuration for network attached storage.
+    /// Only set when io_engine is 'Crucible'
+    pub crucible: Option<CrucibleConfig>,
     /// Rate Limiter for I/O operations.
     pub rate_limiter: Option<RateLimiterConfig>,
     /// The type of IO engine used by the device.
@@ -213,6 +308,7 @@ impl TryFrom<&BlockDeviceConfig> for VirtioBlockConfig {
 
                 is_read_only: value.is_read_only.unwrap_or(false),
                 path_on_host: value.path_on_host.as_ref().unwrap().clone(),
+                crucible: value.crucible.clone(),
                 rate_limiter: value.rate_limiter,
                 file_engine_type: value.file_engine_type.unwrap_or_default(),
             })
@@ -232,6 +328,7 @@ impl From<VirtioBlockConfig> for BlockDeviceConfig {
 
             is_read_only: Some(value.is_read_only),
             path_on_host: Some(value.path_on_host),
+            crucible: value.crucible,
             rate_limiter: value.rate_limiter,
             file_engine_type: Some(value.file_engine_type),
 
@@ -272,6 +369,10 @@ macro_rules! unwrap_async_file_engine_or_return {
     ($file_engine: expr) => {
         match $file_engine {
             FileEngine::Async(engine) => engine,
+            FileEngine::Crucible(_) => {
+                error!("The block device doesn't use an async IO engine");
+                return;
+            }
             FileEngine::Sync(_) => {
                 error!("The block device doesn't use an async IO engine");
                 return;
@@ -281,16 +382,11 @@ macro_rules! unwrap_async_file_engine_or_return {
 }
 
 impl VirtioBlock {
-    /// Create a new virtio block device that operates on the given file.
-    ///
-    /// The given file must be seekable and sizable.
+    /// Create a new virtio block device from the given block configuration. The
+    /// block device could be an underlying file system file, or a remote network
+    /// attached block volume.
     pub fn new(config: VirtioBlockConfig) -> Result<VirtioBlock, VirtioBlockError> {
-        let disk_properties = DiskProperties::new(
-            config.path_on_host,
-            config.is_read_only,
-            config.file_engine_type,
-        )?;
-
+        let disk_properties = DiskProperties::from_config(&config)?;
         let rate_limiter = config
             .rate_limiter
             .map(RateLimiterConfig::try_into)
@@ -344,6 +440,8 @@ impl VirtioBlock {
         let rl: RateLimiterConfig = (&self.rate_limiter).into();
         VirtioBlockConfig {
             drive_id: self.id.clone(),
+            // TODO: Fix
+            crucible: None,
             path_on_host: self.disk.file_path.clone(),
             is_root_device: self.root_device,
             partuuid: self.partuuid.clone(),
@@ -560,6 +658,7 @@ impl VirtioBlock {
         match self.disk.file_engine {
             FileEngine::Sync(_) => FileEngineType::Sync,
             FileEngine::Async(_) => FileEngineType::Async,
+            FileEngine::Crucible(_) => FileEngineType::Crucible,
         }
     }
 

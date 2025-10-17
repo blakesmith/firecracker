@@ -1,0 +1,38 @@
+{
+  "boot-source": {
+    "kernel_image_path": ".kernel/vmlinux-6.1.141.1",
+    "boot_args": "console=ttyS0 reboot=k panic=1 pci=off"
+  },
+  "logger": {
+    "log_path": "test_machine.log",
+    "level": "debug"
+  },
+  "drives": [
+    {
+      "drive_id": "rootfs",
+      "path_on_host": ".kernel/ubuntu-24.04.ext4",
+      "is_root_device": true,
+      "is_read_only": false
+    },
+    {
+      "drive_id": "storage",
+      "path_on_host": "storage.ext4",
+      "is_root_device": false,
+      "is_read_only": false,
+      "io_engine": "Crucible",
+      "crucible": {
+        "type": "Network",
+        "downstairs_targets": [
+          "127.0.0.1:3810",
+          "127.0.0.1:3820",
+          "127.0.0.1:3830"
+        ],
+        "volume_generation": 1
+      }
+    }
+  ],
+  "machine-config": {
+    "vcpu_count": 1,
+    "mem_size_mib": 1024
+  }
+}

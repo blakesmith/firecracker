@@ -30,6 +30,8 @@ pub enum FileEngineTypeState {
     Sync,
     /// Async File Engine.
     Async,
+    /// Crucible engine
+    Crucible,
 }
 
 impl From<FileEngineType> for FileEngineTypeState {
@@ -37,6 +39,7 @@ impl From<FileEngineType> for FileEngineTypeState {
         match file_engine_type {
             FileEngineType::Sync => FileEngineTypeState::Sync,
             FileEngineType::Async => FileEngineTypeState::Async,
+            FileEngineType::Crucible => FileEngineTypeState::Crucible,
         }
     }
 }
@@ -46,6 +49,7 @@ impl From<FileEngineTypeState> for FileEngineType {
         match file_engine_type_state {
             FileEngineTypeState::Sync => FileEngineType::Sync,
             FileEngineTypeState::Async => FileEngineType::Async,
+            FileEngineTypeState::Crucible => FileEngineType::Crucible,
         }
     }
 }
@@ -90,7 +94,7 @@ impl Persist<'_> for VirtioBlock {
         let rate_limiter = RateLimiter::restore((), &state.rate_limiter_state)
             .map_err(VirtioBlockError::RateLimiter)?;
 
-        let disk_properties = DiskProperties::new(
+        let disk_properties = DiskProperties::from_file(
             state.disk_path.clone(),
             is_read_only,
             state.file_engine_type.into(),
