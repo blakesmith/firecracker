@@ -1,9 +1,9 @@
 API_SOCK="/tmp/fc0.sock"
 STORAGE_DISK="storage.ext4"
 
-all: boot_test_machine
+all: boot_crucible_network
 
-.PHONY: boot_test_machine
+.PHONY: boot_crucible_network
 
 
 storage.ext4:
@@ -13,8 +13,11 @@ storage.ext4:
 test_machine.log:
 	touch $@
 
-boot_test_machine: clean storage.ext4 test_machine.log
-	cargo run --bin firecracker -- --api-sock $(API_SOCK) --config-file ./scripts/test_machine.json
+boot_crucible_network: clean storage.ext4 test_machine.log
+	cargo run --bin firecracker -- --api-sock $(API_SOCK) --config-file ./scripts/crucible_network.json
+
+boot_crucible_in_memory: clean storage.ext4 test_machine.log
+	cargo run --bin firecracker -- --api-sock $(API_SOCK) --config-file ./scripts/crucible_in_memory.json
 
 stop:
 	curl --unix-socket $(API_SOCK) -i \

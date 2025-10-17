@@ -21,12 +21,9 @@
       "is_read_only": false,
       "io_engine": "Crucible",
       "crucible": {
-        "downstairs_targets": [
-          "127.0.0.1:3810",
-          "127.0.0.1:3820",
-          "127.0.0.1:3830"
-        ],
-        "volume_generation": 9
+        "type": "InMemory",
+        "block_size": 512,
+        "disk_size": 52428800
       }
     }
   ],

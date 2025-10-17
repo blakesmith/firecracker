@@ -140,31 +140,47 @@ impl DiskProperties {
         // point.
         let rt =
             Arc::new(tokio::runtime::Runtime::new().expect("Could not construct a tokio runtime"));
-        let targets = crucible_config
-            .downstairs_targets
-            .iter()
-            .map(|target| {
-                target.parse::<SocketAddr>().map_err(|err| {
-                    error!(
-                        "Error parsing crucible target: {}, error: {:?}",
-                        target, err
-                    );
-                    VirtioBlockError::Config
-                })
-            })
-            .collect::<Result<Vec<SocketAddr>, VirtioBlockError>>()?;
-        let (region_extent_info, disk_size) = Self::volume_size(&rt, &targets)?;
-        let options = crucible_client_types::CrucibleOpts {
-            target: targets,
-            ..Default::default()
+        let (disk_size, crucible_engine) = match crucible_config {
+            CrucibleConfig::Network {
+                downstairs_targets,
+                volume_generation,
+            } => {
+                let targets = downstairs_targets
+                    .iter()
+                    .map(|target| {
+                        target.parse::<SocketAddr>().map_err(|err| {
+                            error!(
+                                "Error parsing crucible target: {}, error: {:?}",
+                                target, err
+                            );
+                            VirtioBlockError::Config
+                        })
+                    })
+                    .collect::<Result<Vec<SocketAddr>, VirtioBlockError>>()?;
+                let (region_extent_info, disk_size) = Self::volume_size(&rt, &targets)?;
+                let options = crucible_client_types::CrucibleOpts {
+                    target: targets,
+                    ..Default::default()
+                };
+                let crucible_engine = CrucibleEngine::with_network_volume(
+                    rt,
+                    options,
+                    region_extent_info,
+                    *volume_generation,
+                )
+                .map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
+                (disk_size, crucible_engine)
+            }
+            CrucibleConfig::InMemory {
+                block_size,
+                disk_size,
+            } => {
+                let crucible_engine =
+                    CrucibleEngine::with_in_memory_volume(rt, *block_size, *disk_size)
+                        .map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
+                (*disk_size as u64, crucible_engine)
+            }
         };
-        let crucible_engine = CrucibleEngine::with_network_volume(
-            rt,
-            options,
-            region_extent_info,
-            crucible_config.volume_generation,
-        )
-        .map_err(|err| VirtioBlockError::FileEngine(BlockIoError::Crucible(err)))?;
 
         // TODO: stop hardcoding a default image id
         let mut image_id = [0; VIRTIO_BLK_ID_BYTES as usize];
