@@ -40,6 +40,7 @@ pub fn default_block_with_path(path: String, file_engine_type: FileEngineType) -
     let config = VirtioBlockConfig {
         drive_id: "test".to_string(),
         path_on_host: path,
+        crucible: None,
         is_root_device: false,
         partuuid: None,
         is_read_only: false,

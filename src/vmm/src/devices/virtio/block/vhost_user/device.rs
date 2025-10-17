@@ -100,6 +100,7 @@ impl From<VhostUserBlockConfig> for BlockDeviceConfig {
             is_read_only: None,
             path_on_host: None,
             rate_limiter: None,
+            crucible: None,
             file_engine_type: None,
 
             socket: Some(value.socket),

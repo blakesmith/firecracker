@@ -59,6 +59,17 @@ vm-superio = "0.8.1"
 vmm-sys-util = { version = "0.15.0", features = ["with-serde"] }
 zerocopy = { version = "0.8.28" }
 
+# Crucible
+anyhow = "1.0.100"
+crucible = { git = "https://github.com/oxidecomputer/crucible", rev = "3b6819cc" }
+crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "3b6819cc" }
+crucible-common = { git = "https://github.com/oxidecomputer/crucible", rev = "3b6819cc" }
+repair-client = { git = "https://github.com/oxidecomputer/crucible", rev = "3b6819cc" }
+slog = "2.7.0"
+tokio = { version = "1.47.1", features = ["rt" ] }
+
+# End crucible
+
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 vm-fdt = "0.3.0"
 
