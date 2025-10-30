@@ -17,3 +17,4 @@ test_results/*
 /resources/aarch64
 *.log
 *.ext4
+result
